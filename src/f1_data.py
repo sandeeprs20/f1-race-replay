@@ -368,6 +368,8 @@ def extract_sector_times(session) -> tuple:
             s3_session = to_seconds(row.get("Sector3SessionTime", None))
 
             is_pb = bool(row.get("IsPersonalBest", False))
+            is_deleted = bool(row.get("Deleted", False))
+            is_accurate = bool(row.get("IsAccurate", True))
 
             driver_sectors[driver][lap_num] = {
                 "s1": s1,
@@ -378,9 +380,14 @@ def extract_sector_times(session) -> tuple:
                 "s3_time": s3_session,
                 "lap_time": lap_time,
                 "is_pb": is_pb,
+                "deleted": is_deleted,
+                "accurate": is_accurate,
             }
 
-            # Update overall bests
+            # Update overall bests (skip deleted and inaccurate laps)
+            if is_deleted or not is_accurate:
+                continue
+
             if s1 is not None and (overall_bests["s1"] is None or s1 < overall_bests["s1"]):
                 overall_bests["s1"] = s1
             if s2 is not None and (overall_bests["s2"] is None or s2 < overall_bests["s2"]):
@@ -396,6 +403,189 @@ def extract_sector_times(session) -> tuple:
         pass
 
     return driver_sectors, overall_bests
+
+
+def extract_qualifying_results(session) -> dict:
+    """
+    Extract official qualifying results from session.results.
+
+    Returns dict mapping driver abbreviation to:
+        {
+            "position": int,          # Official qualifying position (1-20)
+            "q1": float | None,       # Best Q1 time in seconds
+            "q2": float | None,       # Best Q2 time in seconds
+            "q3": float | None,       # Best Q3 time in seconds
+            "best_segment": str,      # Highest segment reached: "Q3", "Q2", or "Q1"
+            "best_time": float|None,  # Best time in the highest segment
+        }
+    """
+    results = {}
+
+    try:
+        if not hasattr(session, "results") or session.results is None or session.results.empty:
+            return results
+
+        res = session.results
+
+        for _, row in res.iterrows():
+            drv = str(row.get("Abbreviation", ""))
+            if not drv:
+                continue
+
+            pos = row.get("Position", None)
+            if pos is not None:
+                try:
+                    pos = int(float(pos))
+                except (TypeError, ValueError):
+                    pos = None
+
+            def _td_to_sec(val):
+                if val is None:
+                    return None
+                if hasattr(val, "total_seconds"):
+                    if val != val:  # NaT check
+                        return None
+                    return val.total_seconds()
+                try:
+                    v = float(val)
+                    if v != v:  # NaN
+                        return None
+                    return v
+                except (TypeError, ValueError):
+                    return None
+
+            q1 = _td_to_sec(row.get("Q1", None))
+            q2 = _td_to_sec(row.get("Q2", None))
+            q3 = _td_to_sec(row.get("Q3", None))
+
+            if q3 is not None:
+                best_segment = "Q3"
+                best_time = q3
+            elif q2 is not None:
+                best_segment = "Q2"
+                best_time = q2
+            elif q1 is not None:
+                best_segment = "Q1"
+                best_time = q1
+            else:
+                best_segment = "Q1"
+                best_time = None
+
+            results[drv] = {
+                "position": pos,
+                "q1": q1,
+                "q2": q2,
+                "q3": q3,
+                "best_segment": best_segment,
+                "best_time": best_time,
+            }
+
+    except Exception:
+        pass
+
+    return results
+
+
+def extract_qualifying_segments(session, t0: float = 0.0) -> dict:
+    """
+    Extract qualifying segment (Q1/Q2/Q3) boundaries from session status data.
+
+    Parses session.session_status for Started/Finished pairs.
+    The 1st pair = Q1, 2nd = Q2, 3rd = Q3.
+
+    Also determines eliminated drivers per segment from session.results.
+
+    Args:
+        session: FastF1 session object (qualifying)
+        t0: global timeline start offset (seconds) to convert to replay time
+
+    Returns:
+        {
+            "segments": [
+                {"name": "Q1", "start": float, "end": float},
+                {"name": "Q2", "start": float, "end": float},
+                {"name": "Q3", "start": float, "end": float},
+            ],
+            "eliminated": {
+                "Q1": ["BOT", "ZHO", ...],
+                "Q2": ["TSU", "STR", ...],
+            }
+        }
+    """
+    result = {"segments": [], "eliminated": {}}
+
+    # --- Parse session_status for segment boundaries ---
+    try:
+        status_df = session.session_status
+        if status_df is None or status_df.empty:
+            return result
+
+        # Collect Started/Finished pairs
+        starts = []
+        finishes = []
+        for _, row in status_df.iterrows():
+            status_str = str(row.get("Status", "")).strip()
+            time_val = row.get("Time", None)
+            if time_val is None:
+                continue
+            t_sec = time_val.total_seconds() if hasattr(time_val, "total_seconds") else float(time_val)
+
+            if status_str == "Started":
+                starts.append(t_sec)
+            elif status_str == "Finished":
+                finishes.append(t_sec)
+
+        segment_names = ["Q1", "Q2", "Q3"]
+        n_segments = min(len(starts), len(finishes), 3)
+
+        for i in range(n_segments):
+            result["segments"].append({
+                "name": segment_names[i],
+                "start": starts[i] - t0,
+                "end": finishes[i] - t0,
+            })
+    except Exception:
+        pass
+
+    # --- Determine eliminated drivers per segment ---
+    try:
+        if hasattr(session, "results") and session.results is not None and not session.results.empty:
+            res = session.results
+            for _, row in res.iterrows():
+                drv = str(row.get("Abbreviation", ""))
+                if not drv:
+                    continue
+
+                def _td_to_sec(val):
+                    if val is None:
+                        return None
+                    if hasattr(val, "total_seconds"):
+                        if val != val:  # NaT
+                            return None
+                        return val.total_seconds()
+                    try:
+                        v = float(val)
+                        return None if v != v else v
+                    except (TypeError, ValueError):
+                        return None
+
+                q1 = _td_to_sec(row.get("Q1", None))
+                q2 = _td_to_sec(row.get("Q2", None))
+                q3 = _td_to_sec(row.get("Q3", None))
+
+                # Eliminated in Q1: has Q1 time but no Q2 time
+                if q1 is not None and q2 is None and q3 is None:
+                    result["eliminated"].setdefault("Q1", []).append(drv)
+                # Eliminated in Q2: has Q2 time but no Q3 time
+                elif q2 is not None and q3 is None:
+                    result["eliminated"].setdefault("Q2", []).append(drv)
+                # No time at all: eliminated in Q1
+                elif q1 is None and q2 is None and q3 is None:
+                    result["eliminated"].setdefault("Q1", []).append(drv)
+    except Exception:
+        pass
+
+    return result
 
 
 def extract_pit_stops(session) -> dict:

@@ -9,6 +9,7 @@ import { drawProgressBar } from "./panels/progress-bar.js";
 import { drawControls } from "./panels/controls.js";
 import { drawTrackStatus } from "./panels/track-status.js";
 import { drawFastestLap } from "./panels/fastest-lap.js";
+import { drawPhaseTransition } from "./qualifying/phase-transition.js";
 
 import { drawQualifyingHeader } from "./qualifying/header.js";
 import { drawSpeedGraph, drawThrottleBrakeGraph } from "./qualifying/telemetry-graph.js";
@@ -16,6 +17,7 @@ import { drawMiniTrack } from "./qualifying/mini-track.js";
 import { drawLapTimesPanel } from "./qualifying/lap-times-panel.js";
 import { drawDriverFocus } from "./qualifying/driver-focus.js";
 import { drawWeatherCompact } from "./qualifying/weather-compact.js";
+import { drawSectorComparison } from "./qualifying/sector-comparison.js";
 
 export class QualifyingRenderer {
     constructor() {
@@ -107,10 +109,11 @@ export class QualifyingRenderer {
         // 1. Header (GP name, session type, session time)
         drawQualifyingHeader(ctx, frame, state, manifest, W, H);
 
-        // 2. Track status indicators (flags, safety car)
+        // 2. Track status indicators (flags, safety car, phase transitions)
         if (state.showUI) {
             drawTrackStatus(ctx, frame, W, H);
             drawFastestLap(ctx, frame, W, H);
+            drawPhaseTransition(ctx, frame, W, H);
         }
 
         // 3. Mini track (top-left, below header)
@@ -142,6 +145,13 @@ export class QualifyingRenderer {
         drawThrottleBrakeGraph(ctx, graphsX, graphsY + graphH + 20, graphsW, graphH,
             selectedTelemetry, lapLength);
 
+        // Sector comparison chart (below inputs graph)
+        const sectorY = graphsY + graphH + 20 + graphH + 20;
+        const sectorH = Math.min(160, H - sectorY - 100);
+        if (sectorH > 40) {
+            drawSectorComparison(ctx, graphsX, sectorY, graphsW, sectorH, frame, state, manifest);
+        }
+
         // 7. Lap times panel (right side)
         const lapTimesY = 70;
         const lapTimesH = H - 120;
@@ -153,9 +163,9 @@ export class QualifyingRenderer {
             drawControls(ctx, W, H);
         }
 
-        // 9. Progress bar (bottom center)
+        // 9. Progress bar (bottom center, with Q1/Q2/Q3 segments)
         if (state.showProgressBar) {
-            drawProgressBar(ctx, state, this.images, W, H);
+            drawProgressBar(ctx, state, this.images, W, H, manifest);
         }
     }
 }

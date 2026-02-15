@@ -37,16 +37,27 @@ function getSortedQualifyingTimes(frame, state) {
 }
 
 /**
+ * Check if a driver is eliminated based on the current qualifying phase.
+ */
+function isDriverEliminated(drv, frame, manifest) {
+    const phase = frame.qualifyingPhase;
+    const eliminated = manifest.eliminatedDrivers;
+    if (!eliminated || !phase) return false;
+
+    // After Q1 ends: Q1-eliminated drivers are out
+    if (phase === "Q2" || phase === "Q3" || phase === "FINISHED" ||
+        (phase === "BREAK" && eliminated.Q1)) {
+        if (eliminated.Q1 && eliminated.Q1.includes(drv)) return "Q1";
+    }
+    // After Q2 ends: Q2-eliminated drivers are out
+    if (phase === "Q3" || phase === "FINISHED") {
+        if (eliminated.Q2 && eliminated.Q2.includes(drv)) return "Q2";
+    }
+    return false;
+}
+
+/**
  * Draw the lap times leaderboard panel for qualifying.
- * @param {CanvasRenderingContext2D} ctx
- * @param {number} panelX - Panel X position
- * @param {number} panelY - Panel Y position
- * @param {number} panelW - Panel width
- * @param {number} panelH - Max panel height
- * @param {Object} frame - Current frame data
- * @param {Object} state - QualifyingState instance
- * @param {Object} manifest - Session manifest with driverColors
- * @param {Object} images - Preloaded images (tyres)
  */
 export function drawLapTimesPanel(ctx, panelX, panelY, panelW, panelH, frame, state, manifest, images) {
     // Reset click rects
@@ -109,9 +120,15 @@ export function drawLapTimesPanel(ctx, panelX, panelY, panelW, panelH, frame, st
             ctx.fillRect(panelX + 6, rowTop + 1, panelW - 12, ROW_H - 2);
         }
 
+        // Check if driver is eliminated
+        const elimSegment = isDriverEliminated(drv, frame, manifest);
+        const isElim = !!elimSegment;
+
         // Position color (P1=gold, P2=silver, P3=bronze, fastest=purple)
         let posColor = COLORS.F1_WHITE;
-        if (drv === fastestDriver && bestTime !== null) {
+        if (isElim) {
+            posColor = COLORS.F1_GRAY;
+        } else if (drv === fastestDriver && bestTime !== null) {
             posColor = COLORS.FASTEST_PURPLE;
         } else if (pos === 1) {
             posColor = COLORS.P1_GOLD;
@@ -130,9 +147,10 @@ export function drawLapTimesPanel(ctx, panelX, panelY, panelW, panelH, frame, st
         const timeX = panelX + 85;
         if (bestTime !== null) {
             const timeStr = formatLapTime(bestTime);
-            const timeColor = (drv === fastestDriver) ? COLORS.FASTEST_PURPLE : COLORS.F1_WHITE;
+            const timeColor = isElim ? COLORS.F1_GRAY :
+                (drv === fastestDriver) ? COLORS.FASTEST_PURPLE : COLORS.F1_WHITE;
             drawText(ctx, timeStr, timeX, rowCy, {
-                color: timeColor, size: 12, bold: (drv === fastestDriver), baseline: "middle",
+                color: timeColor, size: 12, bold: (!isElim && drv === fastestDriver), baseline: "middle",
             });
         } else {
             drawText(ctx, "NO TIME", timeX, rowCy, {
@@ -148,16 +166,31 @@ export function drawLapTimesPanel(ctx, panelX, panelY, panelW, panelH, frame, st
             const gap = bestTime - fastestTime;
             const gapStr = `+${gap.toFixed(3)}`;
             drawText(ctx, gapStr, gapX, rowCy, {
-                color: COLORS.INTERVAL_YELLOW, size: 11, align: "right", baseline: "middle",
+                color: isElim ? COLORS.F1_GRAY : COLORS.INTERVAL_YELLOW,
+                size: 11, align: "right", baseline: "middle",
             });
         }
 
-        // Tyre indicator (small dot)
-        const tyreKey = compoundKey(st.cp);
-        const tyreImg = images[tyreKey];
-        if (tyreImg) {
-            const tyreX = panelX + panelW - 22;
-            ctx.drawImage(tyreImg, tyreX - 8, rowCy - 8, 16, 16);
+        // Tyre indicator or OUT badge
+        if (isElim) {
+            // Red "OUT" badge
+            const badgeX = panelX + panelW - 32;
+            const badgeW = 28;
+            const badgeH = 14;
+            ctx.fillStyle = COLORS.F1_RED;
+            ctx.beginPath();
+            ctx.roundRect(badgeX, rowCy - badgeH / 2, badgeW, badgeH, 2);
+            ctx.fill();
+            drawText(ctx, "OUT", badgeX + badgeW / 2, rowCy, {
+                color: COLORS.F1_WHITE, size: 9, bold: true, align: "center", baseline: "middle",
+            });
+        } else {
+            const tyreKey = compoundKey(st.cp);
+            const tyreImg = images[tyreKey];
+            if (tyreImg) {
+                const tyreX = panelX + panelW - 22;
+                ctx.drawImage(tyreImg, tyreX - 8, rowCy - 8, 16, 16);
+            }
         }
     }
 }

@@ -72,6 +72,34 @@ def _get_active_messages(t: float, race_control: dict, message_duration: float =
     return messages[:5]  # Limit to 5 most recent
 
 
+def _get_qualifying_phase(t: float, segments: list) -> str:
+    """
+    Determine the current qualifying phase from time and segment boundaries.
+    Returns one of: "Q1", "Q2", "Q3", "BREAK", "FINISHED", or "PRE"
+    """
+    if not segments:
+        return "Q1"
+
+    for seg in segments:
+        if seg["start"] <= t <= seg["end"]:
+            return seg["name"]
+
+    # Check if between segments (break)
+    for i in range(len(segments) - 1):
+        if segments[i]["end"] < t < segments[i + 1]["start"]:
+            return "BREAK"
+
+    # Before first segment
+    if t < segments[0]["start"]:
+        return "PRE"
+
+    # After last segment
+    if t > segments[-1]["end"]:
+        return "FINISHED"
+
+    return "Q1"
+
+
 def build_frames(
     resampled: dict,
     timeline: np.ndarray,
@@ -81,6 +109,10 @@ def build_frames(
     race_control: dict | None = None,
     sector_data: tuple | None = None,
     pit_data: dict | None = None,
+    t0: float = 0.0,
+    session_type: str = "R",
+    qualifying_results: dict | None = None,
+    qualifying_segments: dict | None = None,
 ):
     """
     Build per-frame driver states + compute positions.
@@ -143,6 +175,9 @@ def build_frames(
             for lap_num, lap_data in laps.items():
                 lap_time = lap_data.get("lap_time")
                 s3_time = lap_data.get("s3_time")  # When lap was completed
+                # Skip deleted or inaccurate laps
+                if lap_data.get("deleted", False) or not lap_data.get("accurate", True):
+                    continue
                 if lap_time is not None and s3_time is not None and lap_time > 0:
                     all_lap_completions.append((s3_time, drv, lap_time, lap_num))
 
@@ -174,6 +209,22 @@ def build_frames(
                     first_lap_seen = True
 
                 current_fastest = lap_time
+
+    # For qualifying: pre-compute lap completion events per driver
+    # sorted by time, so we can progressively track best laps
+    is_qualifying = session_type in ("Q", "SQ")
+    quali_lap_events = []  # (completion_time, driver, lap_time)
+    if is_qualifying and driver_sectors:
+        for drv, laps in driver_sectors.items():
+            for lap_num, lap_data in laps.items():
+                lap_time = lap_data.get("lap_time")
+                s3_time = lap_data.get("s3_time")
+                # Skip deleted or inaccurate laps
+                if lap_data.get("deleted", False) or not lap_data.get("accurate", True):
+                    continue
+                if lap_time is not None and s3_time is not None and lap_time > 0:
+                    quali_lap_events.append((s3_time, drv, lap_time))
+        quali_lap_events.sort(key=lambda x: x[0])
 
     # Track previous positions for overtake detection
     prev_positions = {}
@@ -293,13 +344,68 @@ def build_frames(
 
             driver_states[d] = st
 
+        # Qualifying: compute best/last lap times and recompute positions
+        quali_order = []
+        if is_qualifying:
+            # Track best and last lap for each driver up to time t
+            driver_best = {}  # drv -> best lap time
+            driver_last = {}  # drv -> last completed lap time
+            for evt_time, evt_drv, evt_lap_time in quali_lap_events:
+                if evt_time > t:
+                    break
+                driver_last[evt_drv] = evt_lap_time
+                if evt_drv not in driver_best or evt_lap_time < driver_best[evt_drv]:
+                    driver_best[evt_drv] = evt_lap_time
+
+            # Add qualifying fields to each driver state
+            for d in drivers:
+                if d in driver_states:
+                    # Use segment-appropriate best time when results available
+                    if qualifying_results and d in qualifying_results and d in driver_best:
+                        qr = qualifying_results[d]
+                        driver_states[d]["best_lap_time"] = qr.get("best_time") or driver_best.get(d)
+                    else:
+                        driver_states[d]["best_lap_time"] = driver_best.get(d)
+                    driver_states[d]["last_lap_time"] = driver_last.get(d)
+
+            # Recompute positions using segment-aware ordering if results available
+            if qualifying_results:
+                # Segment priority: Q3 > Q2 > Q1
+                seg_priority = {"Q3": 0, "Q2": 1, "Q1": 2}
+
+                def _quali_sort_key(drv):
+                    qr = qualifying_results.get(drv)
+                    if drv not in driver_best:
+                        # No time yet: sort to end, use official position if available
+                        return (3, qr["position"] if qr and qr.get("position") else 99)
+                    if qr:
+                        # Use official segment and best time within that segment
+                        seg = qr.get("best_segment", "Q1")
+                        seg_time = qr.get("best_time") or driver_best[drv]
+                        return (seg_priority.get(seg, 2), seg_time)
+                    # Fallback: sort by overall best time
+                    return (2, driver_best[drv])
+
+                quali_order = sorted(drivers, key=_quali_sort_key)
+            else:
+                # Fallback: sort by overall best time (no segment data)
+                drivers_with_time = [(d, driver_best[d]) for d in drivers if d in driver_best]
+                drivers_without_time = [d for d in drivers if d not in driver_best]
+                drivers_with_time.sort(key=lambda x: x[1])
+                quali_order = [d for d, _ in drivers_with_time] + drivers_without_time
+
+            for pos_idx, d in enumerate(quali_order):
+                if d in driver_states:
+                    driver_states[d]["pos"] = pos_idx + 1
+                    positions[d] = pos_idx + 1
+
         # Add weather data for this frame if available
         weather_dict = {}
         if weather_data is not None and not weather_data.empty:
             # Find closest weather entry to current time
             import pandas as pd
 
-            t_delta = pd.Timedelta(seconds=t)
+            t_delta = pd.Timedelta(seconds=t + t0)
             idx = (weather_data["Time"] - t_delta).abs().idxmin()
             weather_row = weather_data.loc[idx]
             weather_dict = {
@@ -353,6 +459,13 @@ def build_frames(
         if fl_set_time is not None and 0 <= (t - fl_set_time) <= 5.0:
             fastest_lap_info["is_new"] = True
 
+        # Qualifying phase tracking
+        qualifying_phase = None
+        if qualifying_segments and qualifying_segments.get("segments"):
+            seg_list = qualifying_segments["segments"]
+            current_phase = _get_qualifying_phase(t, seg_list)
+            qualifying_phase = {"current": current_phase, "transition": None}
+
         frames.append({
             "t": t,
             "drivers": driver_states,
@@ -362,6 +475,49 @@ def build_frames(
             "fastest_lap": fastest_lap_info,
             "position_changes": position_changes,
             "overall_bests": overall_bests,
+            "session_type": session_type,
+            "qualifying_phase": qualifying_phase,
         })
+
+    # Post-process: detect qualifying phase transitions
+    if qualifying_segments and qualifying_segments.get("segments"):
+        transition_messages = {
+            ("Q1", "BREAK"): "END OF Q1",
+            ("BREAK", "Q2"): "Q2 STARTING",
+            ("Q2", "BREAK"): "END OF Q2",
+            ("BREAK", "Q3"): "Q3 STARTING",
+            ("Q3", "FINISHED"): "END OF Q3",
+            ("PRE", "Q1"): "Q1 STARTING",
+        }
+
+        prev_phase = None
+        transition_start_t = None
+        transition_msg = None
+        transition_duration = 5.0  # seconds
+
+        for frame in frames:
+            qp = frame.get("qualifying_phase")
+            if qp is None:
+                continue
+
+            current_phase = qp["current"]
+
+            if prev_phase is not None and current_phase != prev_phase:
+                key = (prev_phase, current_phase)
+                msg = transition_messages.get(key)
+                if msg:
+                    transition_start_t = frame["t"]
+                    transition_msg = msg
+
+            # Set transition if within duration window
+            if transition_start_t is not None and transition_msg is not None:
+                age = frame["t"] - transition_start_t
+                if 0 <= age <= transition_duration:
+                    qp["transition"] = {"message": transition_msg, "age": age}
+                else:
+                    transition_msg = None
+                    transition_start_t = None
+
+            prev_phase = current_phase
 
     return frames

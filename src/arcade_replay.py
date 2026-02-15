@@ -132,6 +132,15 @@ def _compound_key(compound: str | None) -> str:
     return "unknown"
 
 
+def _format_lap_time(seconds: float | None) -> str:
+    """Format lap time as M:SS.mmm or --:--.---"""
+    if seconds is None:
+        return "--:--.---"
+    minutes = int(seconds // 60)
+    secs = seconds % 60
+    return f"{minutes}:{secs:06.3f}"
+
+
 def _drs_is_active(drs_val: int) -> bool:
     """
     FastF1 DRS values often use >=10 to mean open/active (common convention in telemetry streams).
@@ -159,9 +168,12 @@ class F1ReplayWindow(arcade.Window):
         driver_status=None,
         fullscreen=False,
         pit_data=None,
+        session_type="R",
     ):
         super().__init__(width, height, title, resizable=True, fullscreen=fullscreen)
 
+        self.session_type = session_type
+        self.is_qualifying = session_type in ("Q", "SQ")
         self.frames = frames
         self.n_frames = len(frames)
 
@@ -605,7 +617,8 @@ class F1ReplayWindow(arcade.Window):
         t = frame["t"]
         minutes = int(t // 60)
         seconds = int(t % 60)
-        self.race_time_text.text = f"Race Time: {minutes:02d}:{seconds:02d} (x{speed})"
+        time_label = "Session Time" if self.is_qualifying else "Race Time"
+        self.race_time_text.text = f"{time_label}: {minutes:02d}:{seconds:02d} (x{speed})"
 
         # Draw GP/Session info at top center
         self.gp_title_text.draw()
@@ -644,6 +657,7 @@ class F1ReplayWindow(arcade.Window):
         panel_x = self.width - panel_w - 20
 
         # Calculate actual panel height based on number of drivers
+        # For qualifying, sort by best lap time; for race, sort by position
         ordered = sorted(frame["drivers"].items(), key=lambda kv: kv[1]["pos"])
         num_drivers = min(len(ordered), 20)
 
@@ -796,8 +810,27 @@ class F1ReplayWindow(arcade.Window):
 
             # Only show additional columns if not collapsed
             if not self.leaderboard_collapsed:
-                # Gap/interval
-                if idx == 0:
+                # Gap/interval — qualifying shows lap times, race shows distance gap
+                if self.is_qualifying:
+                    best_time = st.get("best_lap_time")
+                    if best_time is not None:
+                        if idx == 0:
+                            gap_str = _format_lap_time(best_time)
+                            self.gap_texts[idx].color = F1_WHITE
+                        else:
+                            # Delta to P1
+                            leader_best = ordered[0][1].get("best_lap_time")
+                            if leader_best is not None:
+                                delta = best_time - leader_best
+                                gap_str = f"+{delta:.3f}"
+                                self.gap_texts[idx].color = INTERVAL_YELLOW
+                            else:
+                                gap_str = _format_lap_time(best_time)
+                                self.gap_texts[idx].color = F1_WHITE
+                    else:
+                        gap_str = "NO TIME"
+                        self.gap_texts[idx].color = F1_LIGHT_GRAY
+                elif idx == 0:
                     gap_str = "LEADER"
                     self.gap_texts[idx].color = F1_WHITE
                 else:
@@ -979,13 +1012,35 @@ class F1ReplayWindow(arcade.Window):
         box["title"].y = box_y + self.driver_box_h - 10
         box["title"].draw()
 
-        # Info lines
-        lines = [
-            f"Speed: {speed:.0f} km/h",
-            f"Gear: {gear}   DRS: {'ON' if _drs_is_active(drs) else 'OFF'}",
-            f"Ahead: {gap_ahead}" if gap_ahead else "Ahead: ---",
-            f"Behind: {gap_behind}" if gap_behind else "Behind: ---",
-        ]
+        # Info lines — qualifying shows best/last lap + delta; race shows gaps
+        if self.is_qualifying:
+            best_lap = st.get("best_lap_time")
+            last_lap = st.get("last_lap_time")
+            # Find session best for delta
+            session_best = None
+            for _, s in ordered:
+                bt = s.get("best_lap_time")
+                if bt is not None and (session_best is None or bt < session_best):
+                    session_best = bt
+            delta_str = ""
+            if best_lap is not None and session_best is not None and best_lap != session_best:
+                delta_str = f"+{best_lap - session_best:.3f}"
+            elif best_lap is not None and session_best is not None:
+                delta_str = "P1"
+
+            lines = [
+                f"Speed: {speed:.0f} km/h   Gear: {gear}",
+                f"Best: {_format_lap_time(best_lap)}",
+                f"Last: {_format_lap_time(last_lap)}",
+                f"Delta: {delta_str if delta_str else '---'}   Lap: {st.get('lap', 1)}",
+            ]
+        else:
+            lines = [
+                f"Speed: {speed:.0f} km/h",
+                f"Gear: {gear}   DRS: {'ON' if _drs_is_active(drs) else 'OFF'}",
+                f"Ahead: {gap_ahead}" if gap_ahead else "Ahead: ---",
+                f"Behind: {gap_behind}" if gap_behind else "Behind: ---",
+            ]
 
         for i, text in enumerate(lines[:4]):
             box["lines"][i].text = text

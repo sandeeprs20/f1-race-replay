@@ -129,6 +129,7 @@ export class DataLoader {
             ts: first.ts || "GREEN",
             fl: first.fl || null,
             ob: first.ob || null,
+            qp: first.qp || null,
         });
     }
 
@@ -141,7 +142,7 @@ export class DataLoader {
         // Get entry state for this chunk
         let state = this.chunkEntryStates.get(chunkIdx);
         if (!state) {
-            state = { w: null, ts: "GREEN", fl: null, ob: null };
+            state = { w: null, ts: "GREEN", fl: null, ob: null, qp: null };
         }
 
         // Walk from start of chunk to localIdx to reconstruct delta state
@@ -150,6 +151,7 @@ export class DataLoader {
         let trackStatus = state.ts;
         let fastestLap = state.fl;
         let overallBests = state.ob;
+        let qualifyingPhase = state.qp;
 
         // Apply deltas from frame 1 (frame 0 is the entry state) up to localIdx
         for (let i = 1; i <= localIdx; i++) {
@@ -158,6 +160,7 @@ export class DataLoader {
             if (f.ts !== undefined) trackStatus = f.ts;
             if (f.fl !== undefined) fastestLap = f.fl;
             if (f.ob !== undefined) overallBests = f.ob;
+            if (f.qp !== undefined) qualifyingPhase = f.qp;
         }
 
         // Also check current frame
@@ -165,6 +168,7 @@ export class DataLoader {
         if (compact.ts !== undefined) trackStatus = compact.ts;
         if (compact.fl !== undefined) fastestLap = compact.fl;
         if (compact.ob !== undefined) overallBests = compact.ob;
+        if (compact.qp !== undefined) qualifyingPhase = compact.qp;
 
         // Build reconstructed frame
         return {
@@ -205,6 +209,11 @@ export class DataLoader {
                 message: m.mg,
                 age: m.ag,
             })) : [],
+            qualifyingPhase: qualifyingPhase || null,
+            qualifyingTransition: compact.qt ? {
+                message: compact.qt.mg,
+                age: compact.qt.ag,
+            } : null,
         };
     }
 }

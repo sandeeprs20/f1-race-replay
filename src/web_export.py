@@ -59,6 +59,8 @@ def _compact_driver(drv_state):
         "s2": _round_or_none(drv_state.get("sector_times", {}).get("s2"), 3),
         "s3": _round_or_none(drv_state.get("sector_times", {}).get("s3"), 3),
         "lt": _round_or_none(drv_state.get("lap_time"), 3),
+        "bt": _round_or_none(drv_state.get("best_lap_time"), 3),
+        "llt": _round_or_none(drv_state.get("last_lap_time"), 3),
     }
 
 
@@ -177,6 +179,22 @@ def _build_compact_frame(frame, prev_frame_compact=None):
     if not _dicts_equal(overall_bests, prev_ob):
         compact["ob"] = overall_bests
 
+    # Qualifying phase (delta-encoded like track_status)
+    qp = frame.get("qualifying_phase")
+    if qp:
+        current_phase = qp.get("current")
+        prev_qp = prev_frame_compact.get("qp") if prev_frame_compact else None
+        if current_phase != prev_qp:
+            compact["qp"] = current_phase
+
+        # Transition (sparse, only when present)
+        transition = qp.get("transition")
+        if transition:
+            compact["qt"] = {
+                "mg": transition.get("message", ""),
+                "ag": _round_or_none(transition.get("age"), 1),
+            }
+
     # Always include these if present (sparse by nature)
     pos_changes = _compact_position_changes(frame.get("position_changes"))
     if pos_changes:
@@ -198,6 +216,8 @@ def export_for_web(
     fps,
     pit_data=None,
     output_dir="web/data",
+    qualifying_segments=None,
+    qualifying_results=None,
 ):
     """
     Export replay data as chunked JSON for the web frontend.
@@ -316,6 +336,22 @@ def export_for_web(
         "topSpeeds": top_speeds,
         "duration": round(float(frames[-1]["t"]), 2),
     }
+
+    # Add qualifying segment data if available
+    if qualifying_segments and qualifying_segments.get("segments"):
+        duration = manifest["duration"]
+        manifest["qualifyingSegments"] = [
+            {
+                "name": seg["name"],
+                "start": round(seg["start"], 2),
+                "end": round(seg["end"], 2),
+                "startFraction": round(seg["start"] / duration, 4) if duration > 0 else 0,
+                "endFraction": round(seg["end"] / duration, 4) if duration > 0 else 1,
+            }
+            for seg in qualifying_segments["segments"]
+        ]
+        manifest["eliminatedDrivers"] = qualifying_segments.get("eliminated", {})
+
     _write_json(session_path / "manifest.json", manifest)
     print(f"  Wrote manifest.json")
 
@@ -346,6 +382,8 @@ def _build_delta_state(compact, prev_state):
         state["fl"] = compact["fl"]
     if "ob" in compact:
         state["ob"] = compact["ob"]
+    if "qp" in compact:
+        state["qp"] = compact["qp"]
 
     return state
 

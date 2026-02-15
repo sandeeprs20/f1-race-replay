@@ -20,6 +20,8 @@ from src.f1_data import (
     extract_race_control_messages,
     extract_sector_times,
     extract_pit_stops,
+    extract_qualifying_results,
+    extract_qualifying_segments,
 )
 from src.team_colors import build_driver_colors
 from src.web_export import export_for_web
@@ -246,6 +248,27 @@ def main():
         print(f"  Pit stops: {len(pit_data.get('pit_stops', []))}")
         print(f"  Top speeds recorded: {len(pit_data.get('top_speeds', []))}")
 
+        # Extract qualifying results (official positions with Q1/Q2/Q3 segment data)
+        quali_results = None
+        quali_segments = None
+        if args.session in ("Q", "SQ"):
+            print("\nExtracting qualifying results...")
+            quali_results = extract_qualifying_results(session)
+            if quali_results:
+                print(f"  Official qualifying results for {len(quali_results)} drivers")
+            else:
+                print("  No qualifying results available, will use best-time ordering")
+
+            print("\nExtracting qualifying segments...")
+            quali_segments = extract_qualifying_segments(session, t0)
+            if quali_segments.get("segments"):
+                for seg in quali_segments["segments"]:
+                    print(f"  {seg['name']}: {seg['start']:.1f}s - {seg['end']:.1f}s")
+                for seg_name, elim in quali_segments.get("eliminated", {}).items():
+                    print(f"  Eliminated in {seg_name}: {', '.join(elim)}")
+            else:
+                print("  No segment data available")
+
         frames = build_frames(
             resampled,
             timeline,
@@ -255,6 +278,10 @@ def main():
             race_control=race_control,
             sector_data=sector_data,
             pit_data=pit_data,
+            t0=t0,
+            session_type=args.session,
+            qualifying_results=quali_results,
+            qualifying_segments=quali_segments,
         )
 
         print("\n=== FRAMES BUILT ===")
@@ -287,6 +314,19 @@ def main():
 
     # Web export mode
     if args.export_web:
+        # Extract qualifying data for web export (even on cache hit)
+        quali_segments_export = None
+        quali_results_export = None
+        if args.session in ("Q", "SQ"):
+            quali_results_export = extract_qualifying_results(session)
+            # Compute t0 from session for segment extraction
+            try:
+                telem = extract_driver_telemetry(session)
+                _, t0_val, _ = build_global_timeline(telem, fps=args.fps)
+            except Exception:
+                t0_val = 0.0
+            quali_segments_export = extract_qualifying_segments(session, t0_val)
+
         export_for_web(
             frames=frames,
             track_x=x_track,
@@ -295,6 +335,8 @@ def main():
             session_info=info,
             fps=args.fps,
             pit_data=pit_data,
+            qualifying_segments=quali_segments_export,
+            qualifying_results=quali_results_export,
         )
         return
 
@@ -324,6 +366,7 @@ def main():
         driver_status=driver_status,
         fullscreen=args.fullscreen,
         pit_data=pit_data,
+        session_type=args.session,
     )
 
     arcade.run()
