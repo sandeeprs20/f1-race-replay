@@ -61,6 +61,9 @@ def _compact_driver(drv_state):
         "lt": _round_or_none(drv_state.get("lap_time"), 3),
         "bt": _round_or_none(drv_state.get("best_lap_time"), 3),
         "llt": _round_or_none(drv_state.get("last_lap_time"), 3),
+        # Race gap fields
+        "gl": _round_or_none(drv_state.get("gap_to_leader"), 1),
+        "lb": int(drv_state.get("laps_behind", 0)) if drv_state.get("laps_behind") is not None else 0,
     }
 
 
@@ -194,6 +197,13 @@ def _build_compact_frame(frame, prev_frame_compact=None):
                 "mg": transition.get("message", ""),
                 "ag": _round_or_none(transition.get("age"), 1),
             }
+
+    # Race finished (delta-encoded, only for race sessions)
+    race_finished = frame.get("race_finished")
+    if race_finished is not None:
+        prev_rf = prev_frame_compact.get("rf") if prev_frame_compact else None
+        if race_finished != prev_rf:
+            compact["rf"] = race_finished
 
     # Always include these if present (sparse by nature)
     pos_changes = _compact_position_changes(frame.get("position_changes"))
@@ -384,6 +394,8 @@ def _build_delta_state(compact, prev_state):
         state["ob"] = compact["ob"]
     if "qp" in compact:
         state["qp"] = compact["qp"]
+    if "rf" in compact:
+        state["rf"] = compact["rf"]
 
     return state
 

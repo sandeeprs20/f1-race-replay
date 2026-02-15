@@ -113,6 +113,7 @@ def build_frames(
     session_type: str = "R",
     qualifying_results: dict | None = None,
     qualifying_segments: dict | None = None,
+    total_laps: int | None = None,
 ):
     """
     Build per-frame driver states + compute positions.
@@ -229,6 +230,12 @@ def build_frames(
     # Track previous positions for overtake detection
     prev_positions = {}
 
+    # Race finish tracking
+    is_race = session_type in ("R", "S")
+    race_finished = False
+    frozen_positions = None  # positions dict frozen at race end
+    finished_gaps = {}  # drv -> frozen gap when they cross the finish line
+
     frames = []
 
     for i in range(n_frames):
@@ -343,6 +350,124 @@ def build_frames(
             st["pit_count"] = pit_count
 
             driver_states[d] = st
+
+        # Race gap calculation: stable gaps using leader's lap time
+        if is_race and not race_finished:
+            # Find leader (first in progress_list)
+            leader_drv = progress_list[0][0] if progress_list else None
+            leader_lap = int(lap_by[leader_drv][i]) if leader_drv else 1
+
+            # Get leader's last completed lap time from sector data
+            leader_lap_time = None
+            if leader_drv and leader_drv in driver_sectors:
+                # Search backwards from current lap for a valid lap time
+                for check_lap in range(leader_lap, 0, -1):
+                    lap_data = driver_sectors[leader_drv].get(check_lap)
+                    if lap_data and lap_data.get("lap_time") and lap_data["lap_time"] > 0:
+                        if not lap_data.get("deleted", False) and lap_data.get("accurate", True):
+                            leader_lap_time = lap_data["lap_time"]
+                            break
+
+            # Compute leader speed reference
+            leader_speed = None  # m/s
+            if leader_lap_time and lap_length > 0:
+                leader_speed = lap_length / leader_lap_time
+
+            leader_progress = prog_map.get(leader_drv, 0)
+
+            for d in drivers:
+                drv_st = driver_states.get(d)
+                if not drv_st:
+                    continue
+
+                drv_progress = drv_st["progress"]
+
+                if d == leader_drv:
+                    drv_st["gap_to_leader"] = 0.0
+                    drv_st["laps_behind"] = 0
+                else:
+                    # Use progress-based laps behind (not lap counter difference)
+                    # so "+1 Lap" only shows when truly a full lap behind
+                    dist_gap = max(0, leader_progress - drv_progress)
+                    laps_behind = int(dist_gap / lap_length) if lap_length > 0 else 0
+                    drv_st["laps_behind"] = laps_behind
+
+                    if laps_behind > 0:
+                        # Lapped driver — don't show time gap
+                        drv_st["gap_to_leader"] = None
+                    elif leader_speed and leader_speed > 0:
+                        # Same lap — use stable gap
+                        drv_st["gap_to_leader"] = round(dist_gap / leader_speed, 1)
+                    else:
+                        # Fallback: instantaneous speed
+                        drv_speed = max(drv_st["speed"] / 3.6, 1)
+                        drv_st["gap_to_leader"] = round(dist_gap / drv_speed, 1)
+
+            # Race finished detection
+            if total_laps and leader_drv and leader_lap >= total_laps:
+                race_finished = True
+                frozen_positions = positions.copy()
+                # Freeze the leader's gap immediately
+                finished_gaps[leader_drv] = 0.0
+
+        elif is_race and race_finished:
+            # Freeze positions from the frame where race ended
+            if frozen_positions:
+                for d in drivers:
+                    if d in driver_states and d in frozen_positions:
+                        driver_states[d]["pos"] = frozen_positions[d]
+                        positions[d] = frozen_positions[d]
+
+            # Find leader for gap reference
+            leader_drv = None
+            for d, pos in frozen_positions.items():
+                if pos == 1:
+                    leader_drv = d
+                    break
+
+            leader_progress = prog_map.get(leader_drv, 0) if leader_drv else 0
+
+            leader_lap_time = None
+            if leader_drv and leader_drv in driver_sectors:
+                leader_lap = int(lap_by[leader_drv][i]) if leader_drv else 1
+                for check_lap in range(leader_lap, 0, -1):
+                    lap_data = driver_sectors[leader_drv].get(check_lap)
+                    if lap_data and lap_data.get("lap_time") and lap_data["lap_time"] > 0:
+                        if not lap_data.get("deleted", False) and lap_data.get("accurate", True):
+                            leader_lap_time = lap_data["lap_time"]
+                            break
+
+            leader_speed = (lap_length / leader_lap_time) if (leader_lap_time and lap_length > 0) else None
+
+            for d in drivers:
+                drv_st = driver_states.get(d)
+                if not drv_st:
+                    continue
+
+                if d in finished_gaps:
+                    # Already crossed the line — use frozen gap
+                    drv_st["gap_to_leader"] = finished_gaps[d]
+                    dist_gap = max(0, leader_progress - drv_st["progress"])
+                    drv_st["laps_behind"] = int(dist_gap / lap_length) if lap_length > 0 else 0
+                else:
+                    # Still running — compute live gap
+                    drv_progress = drv_st["progress"]
+                    dist_gap = max(0, leader_progress - drv_progress)
+                    laps_behind = int(dist_gap / lap_length) if lap_length > 0 else 0
+                    drv_st["laps_behind"] = laps_behind
+
+                    if laps_behind > 0:
+                        drv_st["gap_to_leader"] = None
+                    elif leader_speed and leader_speed > 0:
+                        drv_st["gap_to_leader"] = round(dist_gap / leader_speed, 1)
+                    else:
+                        drv_st["gap_to_leader"] = None
+
+                    # Check if this driver just crossed the finish line
+                    drv_lap = drv_st["lap"]
+                    if total_laps and drv_lap >= total_laps:
+                        # Freeze their gap at this moment
+                        finished_gaps[d] = drv_st["gap_to_leader"]
 
         # Qualifying: compute best/last lap times and recompute positions
         quali_order = []
@@ -466,7 +591,7 @@ def build_frames(
             current_phase = _get_qualifying_phase(t, seg_list)
             qualifying_phase = {"current": current_phase, "transition": None}
 
-        frames.append({
+        frame_dict = {
             "t": t,
             "drivers": driver_states,
             "weather": weather_dict,
@@ -477,7 +602,10 @@ def build_frames(
             "overall_bests": overall_bests,
             "session_type": session_type,
             "qualifying_phase": qualifying_phase,
-        })
+        }
+        if is_race:
+            frame_dict["race_finished"] = race_finished
+        frames.append(frame_dict)
 
     # Post-process: detect qualifying phase transitions
     if qualifying_segments and qualifying_segments.get("segments"):

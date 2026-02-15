@@ -39,9 +39,12 @@ export function drawLeaderboard(ctx, frame, state, manifest, images, W, H) {
         state.selectedDriver = ordered[0][0];
     }
 
-    // Title
-    drawText(ctx, collapsed ? "LB" : "LEADERBOARD", panelX + 12, panelY + 8, {
-        color: COLORS.F1_WHITE, size: 13, bold: true,
+    // Title — show CLASSIFICATION when race is finished
+    const titleText = frame.raceFinished
+        ? (collapsed ? "CL" : "CLASSIFICATION")
+        : (collapsed ? "LB" : "LEADERBOARD");
+    drawText(ctx, titleText, panelX + 12, panelY + 8, {
+        color: frame.raceFinished ? COLORS.P1_GOLD : COLORS.F1_WHITE, size: 13, bold: true,
     });
 
     // Collapse/expand arrow
@@ -65,10 +68,6 @@ export function drawLeaderboard(ctx, frame, state, manifest, images, W, H) {
     }
     ctx.fillStyle = COLORS.F1_LIGHT_GRAY;
     ctx.fill();
-
-    // Progress and speed lists for gap calculation
-    const progList = ordered.map(([, st]) => st.pr || 0);
-    const spdList = ordered.map(([, st]) => st.s || 0);
 
     // Reset click rects
     leaderboardRects = [];
@@ -137,19 +136,20 @@ export function drawLeaderboard(ctx, frame, state, manifest, images, W, H) {
 
         // Expanded columns
         if (!collapsed) {
-            // Gap
+            // Gap (using backend-computed stable gaps)
             let gapStr, gapColor;
             if (idx === 0) {
                 gapStr = "LEADER";
                 gapColor = COLORS.F1_WHITE;
-            } else {
-                const gapM = Math.max(0, progList[idx - 1] - progList[idx]);
-                const spdAhead = Math.max(spdList[idx - 1] / 3.6, 1);
-                const spdThis = Math.max(spdList[idx] / 3.6, 1);
-                const avgSpd = Math.max(0.5 * (spdAhead + spdThis), 1);
-                const gapS = gapM / avgSpd;
-                gapStr = `+${gapS.toFixed(1)}`;
+            } else if (st.lb > 0) {
+                gapStr = st.lb === 1 ? "+1 Lap" : `+${st.lb} Laps`;
                 gapColor = COLORS.INTERVAL_YELLOW;
+            } else if (st.gl != null) {
+                gapStr = `+${st.gl.toFixed(1)}`;
+                gapColor = COLORS.INTERVAL_YELLOW;
+            } else {
+                gapStr = "---";
+                gapColor = COLORS.F1_LIGHT_GRAY;
             }
             drawText(ctx, gapStr, xGap, rowCy, {
                 color: gapColor, size: 12, align: "right", baseline: "middle",

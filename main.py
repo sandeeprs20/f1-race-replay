@@ -282,6 +282,7 @@ def main():
             session_type=args.session,
             qualifying_results=quali_results,
             qualifying_segments=quali_segments,
+            total_laps=info.total_laps,
         )
 
         print("\n=== FRAMES BUILT ===")

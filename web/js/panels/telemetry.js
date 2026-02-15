@@ -49,28 +49,29 @@ export function drawTelemetry(ctx, frame, state, manifest, images, W, H) {
     let rawBrake = st.b || 0;
     const brakeVal = Math.min(Math.max(rawBrake <= 1 ? rawBrake * 100 : rawBrake, 0), 100);
 
-    // Calculate gaps
+    // Calculate gaps using backend-computed stable values
     const ordered = getOrderedDrivers(frame);
     const driverIdx = ordered.findIndex(([d]) => d === drv);
-    const progList = ordered.map(([, s]) => s.pr || 0);
-    const spdList = ordered.map(([, s]) => s.s || 1);
 
     let gapAhead = "";
     let gapBehind = "";
 
     if (driverIdx > 0) {
-        const gapM = Math.max(0, progList[driverIdx - 1] - progList[driverIdx]);
-        const spdA = Math.max(spdList[driverIdx - 1] / 3.6, 1);
-        const spdT = Math.max(spdList[driverIdx] / 3.6, 1);
-        const avg = Math.max(0.5 * (spdA + spdT), 1);
-        gapAhead = `+${(gapM / avg).toFixed(1)}s`;
+        if (st.lb > 0) {
+            gapAhead = st.lb === 1 ? "+1 Lap" : `+${st.lb} Laps`;
+        } else if (st.gl != null) {
+            gapAhead = `+${st.gl.toFixed(1)}s`;
+        }
     }
     if (driverIdx >= 0 && driverIdx < ordered.length - 1) {
-        const gapM = Math.max(0, progList[driverIdx] - progList[driverIdx + 1]);
-        const spdB = Math.max(spdList[driverIdx + 1] / 3.6, 1);
-        const spdT = Math.max(spdList[driverIdx] / 3.6, 1);
-        const avg = Math.max(0.5 * (spdB + spdT), 1);
-        gapBehind = `-${(gapM / avg).toFixed(1)}s`;
+        const behind = ordered[driverIdx + 1][1];
+        if (behind.lb > st.lb) {
+            // Driver behind is further lapped
+            gapBehind = `-${behind.lb - st.lb} Lap${(behind.lb - st.lb) > 1 ? "s" : ""}`;
+        } else if (behind.gl != null && st.gl != null) {
+            const diff = behind.gl - st.gl;
+            gapBehind = `-${Math.abs(diff).toFixed(1)}s`;
+        }
     }
 
     // Title (driver code in team color)
